@@ -47,6 +47,41 @@ function Get-HerdrPasteImageConfig {
     }
 }
 
+function Get-HerdrPasteImageQuiet {
+    $quiet = [Environment]::GetEnvironmentVariable('HERDR_PASTE_IMAGE_QUIET', 'Process')
+    if (-not [string]::IsNullOrWhiteSpace($quiet)) {
+        return $quiet
+    }
+
+    try {
+        $configDirectory = [Environment]::GetEnvironmentVariable('HERDR_PLUGIN_CONFIG_DIR', 'Process')
+        if ([string]::IsNullOrWhiteSpace($configDirectory)) {
+            $configDirectory = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.config/herdr/plugins/config/herdr-paste-image'
+        }
+
+        $configFile = Join-Path $configDirectory 'config.env'
+        if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+            foreach ($line in Get-Content -LiteralPath $configFile) {
+                if ($line -match '^\s*HERDR_PASTE_IMAGE_QUIET\s*=\s*(.*?)\s*$') {
+                    $quiet = $matches[1]
+                    if ($quiet.Length -ge 2 -and (
+                        ($quiet[0] -eq "'" -and $quiet[$quiet.Length - 1] -eq "'") -or
+                        ($quiet[0] -eq '"' -and $quiet[$quiet.Length - 1] -eq '"')
+                    )) {
+                        $quiet = $quiet.Substring(1, $quiet.Length - 2)
+                    }
+                    return $quiet
+                }
+            }
+        }
+    }
+    catch {
+        return $null
+    }
+
+    return '0'
+}
+
 function Get-HerdrClipboardPayload {
     Add-Type -AssemblyName System.Windows.Forms
     $image = [System.Windows.Forms.Clipboard]::GetImage()
@@ -142,15 +177,20 @@ function Invoke-HerdrPasteImage {
         }.GetNewClosure()
     }
 
-    $config = Get-HerdrPasteImageConfig
+    $config = $null
 
     try {
+        $config = Get-HerdrPasteImageConfig
         if ([string]::IsNullOrWhiteSpace($PaneId)) {
             throw 'No focused pane to paste into.'
         }
 
         $currentTime = & $Now
-        Remove-HerdrExpiredImages -Directory $config.Directory -KeepDays $config.KeepDays -Now $currentTime
+        try {
+            Remove-HerdrExpiredImages -Directory $config.Directory -KeepDays $config.KeepDays -Now $currentTime
+        }
+        catch {
+        }
         $clipboard = & $ClipboardReader
         $path = $null
 
@@ -189,7 +229,8 @@ function Invoke-HerdrPasteImage {
         return $path
     }
     catch {
-        if ($config.Quiet -ne '1') {
+        $quiet = if ($null -eq $config) { Get-HerdrPasteImageQuiet } else { $config.Quiet }
+        if ($quiet -ne '1') {
             try {
                 & $Notifier 'Paste image' $_.Exception.Message
             }

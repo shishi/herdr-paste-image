@@ -4,6 +4,7 @@ $scriptPath = Join-Path $PSScriptRoot '..' 'paste-image.ps1'
 . $scriptPath
 
 $script:Failures = 0
+$script:TestCount = 0
 
 function Assert-Equal {
     param($Actual, $Expected, [string]$Message)
@@ -28,7 +29,9 @@ function Assert-Throws {
         & $Action
     }
     catch {
-        Assert-Equal $_.Exception.Message $ExpectedMessage $Message
+        if (-not [string]::IsNullOrEmpty($ExpectedMessage)) {
+            Assert-Equal $_.Exception.Message $ExpectedMessage $Message
+        }
         return
     }
 
@@ -38,6 +41,7 @@ function Assert-Throws {
 function Invoke-TestCase {
     param([string]$Name, [scriptblock]$Body)
 
+    $script:TestCount += 1
     try {
         & $Body
         Write-Host "PASS $Name"
@@ -65,8 +69,8 @@ function Invoke-InTestDirectory {
     $previousQuiet = [Environment]::GetEnvironmentVariable('HERDR_PASTE_IMAGE_QUIET', 'Process')
 
     try {
-        [Environment]::SetEnvironmentVariable('HERDR_PLUGIN_CONFIG_DIR', $null, 'Process')
-        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $null, 'Process')
+        [Environment]::SetEnvironmentVariable('HERDR_PLUGIN_CONFIG_DIR', (Join-Path $root 'config'), 'Process')
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', (Join-Path $root 'cache'), 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_KEEP_DAYS', $null, 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_QUIET', $null, 'Process')
         & $Body $root
@@ -91,6 +95,15 @@ function New-ImageClipboard {
     return [pscustomobject]@{
         Kind = 'Image'
         Save = $save
+    }
+}
+
+Invoke-TestCase 'isolates default config and cache paths inside the temporary directory' {
+    Invoke-InTestDirectory {
+        param($root)
+
+        Assert-Equal ([Environment]::GetEnvironmentVariable('HERDR_PLUGIN_CONFIG_DIR', 'Process')) (Join-Path $root 'config') 'The default config directory should stay inside the test directory.'
+        Assert-Equal ([Environment]::GetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', 'Process')) (Join-Path $root 'cache') 'The default cache directory should stay inside the test directory.'
     }
 }
 
@@ -181,6 +194,30 @@ Invoke-TestCase 'prunes expired cache images when pasting a copied image file' {
     }
 }
 
+Invoke-TestCase 'continues pasting when lazy cleanup fails' {
+    Invoke-InTestDirectory {
+        param($root)
+        $sent = [System.Collections.ArrayList]::new()
+        $clipboardReader = { New-ImageClipboard ([byte[]](8)) }.GetNewClosure()
+        $sendText = {
+            param($pane, $text)
+            $null = $sent.Add($text)
+        }.GetNewClosure()
+        $originalCleanup = (Get-Command Remove-HerdrExpiredImages -CommandType Function).ScriptBlock
+
+        try {
+            Set-Item -Path function:Remove-HerdrExpiredImages -Value { throw 'simulated cleanup failure' }
+            $result = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $clipboardReader -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText $sendText -Notifier { param($title, $body) }
+
+            Assert-True (Test-Path -LiteralPath $result) 'A cleanup failure must not prevent saving the image.'
+            Assert-Equal $sent.Count 1 'A cleanup failure must not prevent sending the image path.'
+        }
+        finally {
+            Set-Item -Path function:Remove-HerdrExpiredImages -Value $originalCleanup
+        }
+    }
+}
+
 Invoke-TestCase 'rejects a copied non-image file without sending text' {
     Invoke-InTestDirectory {
         param($root)
@@ -214,6 +251,48 @@ Invoke-TestCase 'rejects an empty clipboard without sending text' {
             Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader { [pscustomobject]@{ Kind = 'Empty' } } -SendText $sendText -Notifier { param($title, $body) }
         } 'An empty clipboard should fail.' 'No image in the clipboard.'
         Assert-Equal $sent.Count 0 'An empty clipboard must not be sent to the pane.'
+    }
+}
+
+Invoke-TestCase 'notifies when an invalid config path prevents a paste' {
+    Invoke-InTestDirectory {
+        param($root)
+        $config = Join-Path $root 'invalid-config'
+        New-Item -ItemType Directory -Path $config | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $config 'config.env'), "HERDR_PASTE_IMAGE_DIR=invalid$([char]0)path")
+        [Environment]::SetEnvironmentVariable('HERDR_PLUGIN_CONFIG_DIR', $config, 'Process')
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $null, 'Process')
+        $notifications = [System.Collections.ArrayList]::new()
+        $notifier = {
+            param($title, $body)
+            $null = $notifications.Add("$title|$body")
+        }.GetNewClosure()
+
+        Assert-Throws {
+            Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader { [pscustomobject]@{ Kind = 'Empty' } } -SendText { param($pane, $text) } -Notifier $notifier
+        } 'An invalid config path should fail the paste.'
+        Assert-Equal $notifications.Count 1 'A settings failure should show a failure notification.'
+    }
+}
+
+Invoke-TestCase 'suppresses invalid config notifications when config.env enables quiet mode' {
+    Invoke-InTestDirectory {
+        param($root)
+        $config = Join-Path $root 'quiet-invalid-config'
+        New-Item -ItemType Directory -Path $config | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $config 'config.env'), "HERDR_PASTE_IMAGE_DIR=invalid$([char]0)path`nHERDR_PASTE_IMAGE_QUIET=1")
+        [Environment]::SetEnvironmentVariable('HERDR_PLUGIN_CONFIG_DIR', $config, 'Process')
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $null, 'Process')
+        $notifications = [System.Collections.ArrayList]::new()
+        $notifier = {
+            param($title, $body)
+            $null = $notifications.Add("$title|$body")
+        }.GetNewClosure()
+
+        Assert-Throws {
+            Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader { [pscustomobject]@{ Kind = 'Empty' } } -SendText { param($pane, $text) } -Notifier $notifier
+        } 'An invalid config path should still fail the paste.'
+        Assert-Equal $notifications.Count 0 'A readable quiet setting should suppress a settings failure notification.'
     }
 }
 
@@ -336,4 +415,4 @@ if ($script:Failures -gt 0) {
     exit 1
 }
 
-Write-Host 'All 10 test cases passed.'
+Write-Host "All $script:TestCount test cases passed."
