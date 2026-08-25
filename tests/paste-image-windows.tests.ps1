@@ -260,8 +260,11 @@ Invoke-TestCase 'gives process configuration precedence over config.env and uses
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $null, 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_KEEP_DAYS', $null, 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_QUIET', $null, 'Process')
-        $configResult = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $clipboardReader -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier $notifier
-        Assert-Equal $configResult $source 'config.env should apply when process configuration is absent.'
+        $configClipboardReader = { New-ImageClipboard ([byte[]](6)) }.GetNewClosure()
+        $configResult = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $configClipboardReader -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier $notifier
+        $expectedConfigImage = Join-Path $configCache 'image_2026-08-26_12-34-56-789.png'
+        Assert-Equal $configResult $expectedConfigImage 'config.env should save raw images in its configured directory.'
+        Assert-True (Test-Path -LiteralPath $expectedConfigImage) 'The config.env directory should receive the raw image.'
         Assert-True (Test-Path -LiteralPath $configExpired) 'config.env KEEP_DAYS=0 should disable pruning.'
         Assert-Equal $notifications.Count 1 'config.env QUIET=1 should suppress the fallback success notification.'
     }
