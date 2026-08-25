@@ -149,15 +149,15 @@ function Invoke-HerdrPasteImage {
             throw 'No focused pane to paste into.'
         }
 
+        $currentTime = & $Now
+        Remove-HerdrExpiredImages -Directory $config.Directory -KeepDays $config.KeepDays -Now $currentTime
         $clipboard = & $ClipboardReader
         $path = $null
 
         switch ($clipboard.Kind) {
             'Image' {
                 New-Item -ItemType Directory -Path $config.Directory -Force | Out-Null
-                $currentTime = & $Now
                 $timestamp = $currentTime.ToString('yyyy-MM-dd_HH-mm-ss-fff')
-                Remove-HerdrExpiredImages -Directory $config.Directory -KeepDays $config.KeepDays -Now $currentTime
                 $path = Join-Path $config.Directory "image_$timestamp.png"
                 & $clipboard.Save $path
                 if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {

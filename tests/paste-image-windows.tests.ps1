@@ -159,6 +159,28 @@ Invoke-TestCase 'references a copied PNG file in place without creating a cache 
     }
 }
 
+Invoke-TestCase 'prunes expired cache images when pasting a copied image file' {
+    Invoke-InTestDirectory {
+        param($root)
+        $cache = Join-Path $root 'cache'
+        $source = Join-Path $root 'copied.png'
+        $expired = Join-Path $cache 'image_expired.png'
+        New-Item -ItemType Directory -Path $cache | Out-Null
+        [System.IO.File]::WriteAllBytes($source, [byte[]](1, 2, 3))
+        [System.IO.File]::WriteAllBytes($expired, [byte[]](4))
+        (Get-Item -LiteralPath $expired).LastWriteTime = [datetime]'2026-08-11T12:34:56'
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $cache, 'Process')
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_KEEP_DAYS', '14', 'Process')
+        $clipboard = [pscustomobject]@{ Kind = 'File'; Path = $source }
+        $clipboardReader = { $clipboard }.GetNewClosure()
+
+        $result = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $clipboardReader -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier { param($title, $body) }
+
+        Assert-Equal $result $source 'The copied image should still be sent in place.'
+        Assert-True (-not (Test-Path -LiteralPath $expired)) 'A copied-file paste should prune expired cached images.'
+    }
+}
+
 Invoke-TestCase 'rejects a copied non-image file without sending text' {
     Invoke-InTestDirectory {
         param($root)
@@ -201,7 +223,17 @@ Invoke-TestCase 'gives process configuration precedence over config.env and uses
         $config = Join-Path $root 'config'
         $configCache = Join-Path $root 'config cache'
         $processCache = Join-Path $root 'process cache'
+        $source = Join-Path $root 'copied.png'
+        $processExpired = Join-Path $processCache 'image_process_expired.png'
+        $configExpired = Join-Path $configCache 'image_config_expired.png'
         New-Item -ItemType Directory -Path $config | Out-Null
+        New-Item -ItemType Directory -Path $processCache | Out-Null
+        New-Item -ItemType Directory -Path $configCache | Out-Null
+        [System.IO.File]::WriteAllBytes($source, [byte[]](1, 2, 3))
+        [System.IO.File]::WriteAllBytes($processExpired, [byte[]](4))
+        [System.IO.File]::WriteAllBytes($configExpired, [byte[]](5))
+        (Get-Item -LiteralPath $processExpired).LastWriteTime = [datetime]'2026-08-11T12:34:56'
+        (Get-Item -LiteralPath $configExpired).LastWriteTime = [datetime]'2026-08-11T12:34:56'
         @(
             "HERDR_PASTE_IMAGE_DIR='$configCache'"
             'HERDR_PASTE_IMAGE_KEEP_DAYS=0'
@@ -212,15 +244,26 @@ Invoke-TestCase 'gives process configuration precedence over config.env and uses
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $processCache, 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_KEEP_DAYS', '14', 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_QUIET', '0', 'Process')
+        $clipboard = [pscustomobject]@{ Kind = 'File'; Path = $source }
+        $clipboardReader = { $clipboard }.GetNewClosure()
+        $notifications = [System.Collections.ArrayList]::new()
+        $notifier = {
+            param($title, $body)
+            $null = $notifications.Add("$title|$body")
+        }.GetNewClosure()
 
-        $processResult = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader ({ New-ImageClipboard ([byte[]](1)) }.GetNewClosure()) -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier { param($title, $body) }
-        Assert-True ($processResult.StartsWith($processCache, [System.StringComparison]::Ordinal)) 'Process configuration should override config.env.'
+        $processResult = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $clipboardReader -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier $notifier
+        Assert-Equal $processResult $source 'Process configuration should keep copied-image paths unchanged.'
+        Assert-True (-not (Test-Path -LiteralPath $processExpired)) 'Process KEEP_DAYS should override config.env and prune the process cache.'
+        Assert-Equal $notifications.Count 1 'Process QUIET should override config.env and allow a success notification.'
 
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $null, 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_KEEP_DAYS', $null, 'Process')
         [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_QUIET', $null, 'Process')
-        $configResult = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader ({ New-ImageClipboard ([byte[]](2)) }.GetNewClosure()) -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier { param($title, $body) }
-        Assert-True ($configResult.StartsWith($configCache, [System.StringComparison]::Ordinal)) 'config.env should apply when process configuration is absent.'
+        $configResult = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $clipboardReader -Now { [datetime]'2026-08-26T12:34:56.789' } -SendText { param($pane, $text) } -Notifier $notifier
+        Assert-Equal $configResult $source 'config.env should apply when process configuration is absent.'
+        Assert-True (Test-Path -LiteralPath $configExpired) 'config.env KEEP_DAYS=0 should disable pruning.'
+        Assert-Equal $notifications.Count 1 'config.env QUIET=1 should suppress the fallback success notification.'
     }
 }
 
@@ -290,4 +333,4 @@ if ($script:Failures -gt 0) {
     exit 1
 }
 
-Write-Host 'All 8 test cases passed.'
+Write-Host 'All 10 test cases passed.'
