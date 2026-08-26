@@ -44,9 +44,9 @@ pasted as-is — no copy, no re-encode.
   - **X11** — `xclip`
   - **macOS** — `pngpaste` recommended, `osascript` fallback
   - **Windows** — Windows PowerShell only; it uses inbox .NET clipboard APIs
-- Tested on WSL2; Linux and macOS backends follow the same shape. Native
-  Windows clipboard and Herdr/ConPTY integration are not yet verified on a
-  Windows host.
+- Tested on WSL2 and native Windows. The Windows path is verified with Windows
+  PowerShell 5.1 and Herdr/ConPTY. Linux and macOS backends follow the same
+  shape.
 
 ## Install
 
@@ -115,8 +115,8 @@ HERDR_PASTE_IMAGE_KEEP_DAYS=0
   eats backslashes and non-ASCII, and a plain env var doesn't cross the
   WSL/Win32 boundary at all.
 - **Windows.** Native Windows uses `paste-windows` and Windows PowerShell with
-  the `-STA` clipboard requirement. The native clipboard and Herdr/ConPTY path
-  are explicitly unverified until tested on a Windows host.
+  the `-STA` clipboard requirement. Raw clipboard images, copied image files,
+  and the Herdr/ConPTY send-text path are verified on a Windows host.
 - **WSL.** WSL continues to use the Linux action and reads the Windows
   clipboard through `powershell.exe` interop.
 - **Non-PNG clipboards on Wayland** keep their real extension (`image/jpeg` →

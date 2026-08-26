@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$scriptPath = Join-Path $PSScriptRoot '..' 'paste-image.ps1'
+$scriptPath = Join-Path (Join-Path $PSScriptRoot '..') 'paste-image.ps1'
 . $scriptPath
 
 $script:Failures = 0
@@ -128,6 +128,42 @@ Invoke-TestCase 'saves a raw image, sends its absolute path, and retains the cac
         Assert-Equal $sent.Count 1 'Exactly one pane send should occur.'
         Assert-Equal $sent[0].Pane 'pane-1' 'The focused pane should be used.'
         Assert-Equal $sent[0].Text "$expectedPath " 'The sent path should include one trailing space.'
+    }
+}
+
+Invoke-TestCase 'reserves unique cache paths when two pastes share a timestamp' {
+    Invoke-InTestDirectory {
+        param($root)
+        $cache = Join-Path $root 'cache'
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $cache, 'Process')
+        $now = { [datetime]'2026-08-26T12:34:56.789' }
+
+        $first = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader ({ New-ImageClipboard ([byte[]](1, 2)) }.GetNewClosure()) -Now $now -SendText { param($pane, $text) } -Notifier { param($title, $body) }
+        $second = Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader ({ New-ImageClipboard ([byte[]](3, 4, 5)) }.GetNewClosure()) -Now $now -SendText { param($pane, $text) } -Notifier { param($title, $body) }
+
+        Assert-True ($first -cne $second) 'Pastes in the same millisecond should reserve different cache paths.'
+        Assert-Equal ([System.IO.File]::ReadAllBytes($first).Length) 2 'The first paste should retain its own image bytes.'
+        Assert-Equal ([System.IO.File]::ReadAllBytes($second).Length) 3 'The second paste should retain its own image bytes.'
+    }
+}
+
+Invoke-TestCase 'removes a reserved cache file when saving the image fails' {
+    Invoke-InTestDirectory {
+        param($root)
+        $cache = Join-Path $root 'cache'
+        [Environment]::SetEnvironmentVariable('HERDR_PASTE_IMAGE_DIR', $cache, 'Process')
+        $save = {
+            param([string]$Path)
+            [System.IO.File]::WriteAllBytes($Path, [byte[]](1, 2, 3))
+            throw 'simulated image save failure'
+        }
+        $clipboard = [pscustomobject]@{ Kind = 'Image'; Save = $save }
+        $clipboardReader = { $clipboard }.GetNewClosure()
+
+        Assert-Throws {
+            Invoke-HerdrPasteImage -PaneId 'pane-1' -ClipboardReader $clipboardReader -SendText { param($pane, $text) } -Notifier { param($title, $body) }
+        } 'A failed image save should fail the paste.' 'simulated image save failure'
+        Assert-Equal @(Get-ChildItem -LiteralPath $cache -File).Count 0 'A failed image save should not leave a partial cache file.'
     }
 }
 

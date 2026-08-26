@@ -120,6 +120,34 @@ function Test-HerdrImageFile {
     return $Path -match '(?i)\.(png|jpg|jpeg|gif|webp|bmp|svg|avif|tiff|tif|ico|heic)$'
 }
 
+function New-HerdrReservedImagePath {
+    param([string]$Directory, [datetime]$Now)
+
+    $timestamp = $Now.ToString('yyyy-MM-dd_HH-mm-ss-fff')
+    for ($sequence = 0; $sequence -lt 1000; $sequence += 1) {
+        $suffix = if ($sequence -eq 0) { '' } else { "_$sequence" }
+        $path = Join-Path $Directory "image_$timestamp$suffix.png"
+        $stream = $null
+
+        try {
+            $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            return $path
+        }
+        catch [System.IO.IOException] {
+            if (-not (Test-Path -LiteralPath $path)) {
+                throw
+            }
+        }
+        finally {
+            if ($null -ne $stream) {
+                $stream.Dispose()
+            }
+        }
+    }
+
+    throw 'Could not reserve a unique image path after 1000 attempts.'
+}
+
 function Remove-HerdrExpiredImages {
     param([string]$Directory, [int]$KeepDays, [datetime]$Now)
 
@@ -197,9 +225,14 @@ function Invoke-HerdrPasteImage {
         switch ($clipboard.Kind) {
             'Image' {
                 New-Item -ItemType Directory -Path $config.Directory -Force | Out-Null
-                $timestamp = $currentTime.ToString('yyyy-MM-dd_HH-mm-ss-fff')
-                $path = Join-Path $config.Directory "image_$timestamp.png"
-                & $clipboard.Save $path
+                $path = New-HerdrReservedImagePath -Directory $config.Directory -Now $currentTime
+                try {
+                    & $clipboard.Save $path
+                }
+                catch {
+                    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                    throw
+                }
                 if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
                     Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
                     throw 'No image in the clipboard.'
