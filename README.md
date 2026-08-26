@@ -1,8 +1,8 @@
 # herdr-paste-image
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![herdr ≥ 0.7.0](https://img.shields.io/badge/herdr-%E2%89%A5%200.7.0-8b5cf6.svg)](https://herdr.dev)
-[![platforms: WSL · Linux · macOS](https://img.shields.io/badge/platforms-WSL%20%C2%B7%20Linux%20%C2%B7%20macOS-lightgrey.svg)](#requirements)
+[![herdr ≥ 0.8.0](https://img.shields.io/badge/herdr-%E2%89%A5%200.8.0-8b5cf6.svg)](https://herdr.dev)
+[![platforms: Windows · WSL · Linux · macOS](https://img.shields.io/badge/platforms-Windows%20%C2%B7%20WSL%20%C2%B7%20Linux%20%C2%B7%20macOS-lightgrey.svg)](#requirements)
 
 Paste a screenshot into a coding agent running inside [herdr](https://herdr.dev).
 
@@ -14,13 +14,16 @@ herdr's plugin API.
 
 ## How it works
 
-A single plugin action (`herdr-paste-image.paste`), bound to a key in herdr's
-config. On each press `paste-image.sh`:
+A platform-specific plugin action, bound to a key in herdr's config. On each
+press, the Unix action (`herdr-paste-image.paste`) runs `paste-image.sh` and
+the Windows action (`herdr-paste-image.paste-windows`) runs `paste-image.ps1`.
+Both implementations:
 
 1. reads the image out of the system clipboard — WSL (Windows clipboard through
    PowerShell), Wayland (`wl-paste`), X11 (`xclip`), or macOS
    (`pngpaste`/`osascript`);
-2. writes it to `~/.cache/herdr-paste-image/image_<timestamp>.png`;
+2. writes it to `~/.cache/herdr-paste-image/image_<timestamp>.png` on Unix or
+   `%LOCALAPPDATA%\herdr-paste-image\image_<timestamp>.png` on Windows;
 3. types that path into the focused pane with `herdr pane send-text` — **without
    pressing Enter**, so you can keep typing your prompt around it.
 
@@ -33,32 +36,43 @@ pasted as-is — no copy, no re-encode.
 
 ## Requirements
 
-- herdr `>= 0.7.0`
+- herdr `>= 0.8.0`
 - A clipboard source:
   - **WSL** — works out of the box, no extra install: the Windows clipboard is
     read through `powershell.exe` (WSL interop)
   - **Wayland** — `wl-paste` (`wl-clipboard`)
   - **X11** — `xclip`
   - **macOS** — `pngpaste` recommended, `osascript` fallback
-- Tested on WSL2; Linux and macOS backends follow the same shape
+  - **Windows** — Windows PowerShell only; it uses inbox .NET clipboard APIs
+- Tested on WSL2 and native Windows. The Windows path is verified with Windows
+  PowerShell 5.1 and Herdr/ConPTY. Linux and macOS backends follow the same
+  shape.
 
 ## Install
 
 ```bash
-herdr plugin install ddfonseca/herdr-paste-image   # from GitHub
+herdr plugin install shishi/herdr-paste-image   # from GitHub
 # or, for a local checkout:
 herdr plugin link /path/to/herdr-paste-image
 
 herdr plugin action list --plugin herdr-paste-image
 ```
 
-Then bind a key in `~/.config/herdr/config.toml`:
+Then bind `prefix+i` to the platform-specific qualified action id:
 
 ```toml
+# Linux and macOS
 [[keys.command]]
 key = "prefix+i"
 type = "plugin_action"
 command = "herdr-paste-image.paste"
+description = "paste clipboard image as a file path"
+
+# Native Windows
+[[keys.command]]
+key = "prefix+i"
+type = "plugin_action"
+command = "herdr-paste-image.paste-windows"
 description = "paste clipboard image as a file path"
 ```
 
@@ -76,7 +90,7 @@ environment wins.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `HERDR_PASTE_IMAGE_DIR` | `~/.cache/herdr-paste-image` | Where images are saved |
+| `HERDR_PASTE_IMAGE_DIR` | `~/.cache/herdr-paste-image` on Unix; `%LOCALAPPDATA%\herdr-paste-image` on Windows | Where images are saved |
 | `HERDR_PASTE_IMAGE_KEEP_DAYS` | `14` | Delete saved images older than this on each paste; `0` disables |
 | `HERDR_PASTE_IMAGE_QUIET` | `0` | `1` suppresses the herdr notification toasts |
 
@@ -89,8 +103,8 @@ HERDR_PASTE_IMAGE_KEEP_DAYS=0
 ## Notes & tradeoffs
 
 - **Nothing is submitted.** The path lands in the pane's input with a trailing
-  space; you press Enter. Paths containing whitespace get single-quoted so they
-  survive a shell — agents still resolve them.
+  space; you press Enter. Unix paths containing whitespace use single quotes.
+  Windows paths use double quotes.
 - **Failures are toasts, not crashes.** No image in the clipboard, no focused
   pane, missing clipboard tool: each shows a herdr notification and exits
   non-zero. `herdr plugin log list --plugin herdr-paste-image` has the details.
@@ -100,10 +114,11 @@ HERDR_PASTE_IMAGE_KEEP_DAYS=0
   PowerShell through `WSLENV`, not through the command line — the command line
   eats backslashes and non-ASCII, and a plain env var doesn't cross the
   WSL/Win32 boundary at all.
-- **Windows.** The manifest declares `platforms = ["linux", "macos"]` — under
-  WSL that's the Linux side, which is where your agents run. A native Windows
-  herdr won't load the plugin, so if you sync one `config.toml` to both, the
-  binding is simply inert there.
+- **Windows.** Native Windows uses `paste-windows` and Windows PowerShell with
+  the `-STA` clipboard requirement. Raw clipboard images, copied image files,
+  and the Herdr/ConPTY send-text path are verified on a Windows host.
+- **WSL.** WSL continues to use the Linux action and reads the Windows
+  clipboard through `powershell.exe` interop.
 - **Non-PNG clipboards on Wayland** keep their real extension (`image/jpeg` →
   `.jpg`) instead of being mislabelled as PNG.
 - **Housekeeping is lazy.** Old images are pruned when you paste, not on a
